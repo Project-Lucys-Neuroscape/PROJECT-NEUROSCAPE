@@ -70,7 +70,6 @@ export function generateNetwork(neuronCount = 64): Network {
       excitability: 0.72 + Math.random() * 0.56,
       activation: 0,
       threshold: 0.62,
-      refractory: 0,
       state: 'resting',
       hueShift: Math.random(),
     };

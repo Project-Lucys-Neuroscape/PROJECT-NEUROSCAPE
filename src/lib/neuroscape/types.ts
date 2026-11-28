@@ -26,8 +26,6 @@ export interface Neuron {
   activation: number;
   /** current activation threshold; drops momentarily right after a spike */
   threshold: number;
-  /** seconds until the neuron may spike again; 0 means free to fire */
-  refractory: number;
   state: NeuronState;
   /** small per-neuron hue offset so the field doesn't look uniform */
   hueShift: number;
