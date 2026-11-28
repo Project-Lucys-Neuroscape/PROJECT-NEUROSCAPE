@@ -5,7 +5,11 @@ const DT = 1 / 60;
 const ACTIVATION_DECAY = 0.72; // per second
 const THRESHOLD_RECOVERY = 0.55; // per second
 const BACKGROUND_RATE = 1.6; // spontaneous injections per second
-const SPIKE_ACTIVATION = 1;
+const MAX_ACTIVATION = 1.2; // hard ceiling: activity may never accumulate past this
+const REFRACTORY_MIN = 0.16; // seconds a neuron is silent after spiking
+const REFRACTORY_JITTER = 0.14;
+const MAX_PULSE_AMPLITUDE = 0.95; // a single arrival can never push a target past threshold+refractory
+const PULSE_BUDGET = 900; // safety valve on simultaneous in-flight pulses
 
 export interface Pulse {
   synapseId: string;
@@ -110,7 +114,6 @@ export class NeuralEngine {
         this.accumulator -= DT;
       }
     }
-    this.prunePulses(realDt);
   }
 
   private step(dt: number): void {
@@ -130,11 +133,15 @@ export class NeuralEngine {
 
     const fired: Neuron[] = [];
     for (const n of this.net.neurons) {
+      n.refractory = Math.max(0, n.refractory - dt);
       n.activation = Math.max(0, n.activation - ACTIVATION_DECAY * dt);
       n.threshold = Math.min(0.62, n.threshold + THRESHOLD_RECOVERY * dt);
       n.state = n.activation > 0.75 ? 'firing' : n.activation > 0.12 ? 'active' : 'resting';
-      if (n.activation >= n.threshold) {
+      if (n.refractory <= 0 && n.activation >= n.threshold) {
         n.threshold = Math.min(1.1, n.threshold + 0.34);
+        // Absolute refractory: guarantees a bounded maximum firing rate no
+        // matter how much activity keeps arriving.
+        n.refractory = REFRACTORY_MIN + Math.random() * REFRACTORY_JITTER;
         fired.push(n);
       }
     }
@@ -142,15 +149,20 @@ export class NeuralEngine {
     for (const src of fired) {
       this.spikeCount++;
       this.spikeWindow.push(this.tick);
+      // Spiking discharges the neuron — activity is spent, not retained, so
+      // saturation cannot persist across consecutive ticks.
+      const charge = Math.min(1, src.activation);
+      src.activation *= 0.25;
       const outs = outMap.get(src.id) ?? [];
       for (const s of outs) {
+        if (this.pulses.length >= PULSE_BUDGET) break;
         this.pulses.push({
           synapseId: s.id,
           fromId: src.id,
           toId: s.toId,
           t: 0,
           speed: 0.55 + s.strength * 0.75,
-          amplitude: src.activation * (0.4 + s.strength * 0.7),
+          amplitude: Math.min(MAX_PULSE_AMPLITUDE, charge * (0.4 + s.strength * 0.7)),
         });
         s.length = 0.0001;
       }
@@ -176,7 +188,10 @@ export class NeuralEngine {
           if (target) {
             const syn = this.net.synapses.find((s) => s.id === p.synapseId);
             const sign = syn ? syn.polarity : 1;
-            target.activation = Math.max(0, target.activation + sign * p.amplitude);
+            target.activation = Math.min(
+              MAX_ACTIVATION,
+              Math.max(0, target.activation + sign * p.amplitude),
+            );
           }
           this.pulses.splice(i, 1);
         }
@@ -190,7 +205,7 @@ export class NeuralEngine {
   }
 
   inject(n: Neuron, amount = 1.2): void {
-    n.activation = Math.min(1.6, n.activation + amount);
+    n.activation = Math.min(MAX_ACTIVATION, n.activation + amount);
   }
 
   hitTest(wx: number, wy: number): Neuron | null {
